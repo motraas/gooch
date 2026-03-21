@@ -99,11 +99,45 @@ class YleAreenaIE(InfoExtractor):
                 'duration': 442,
             },
         },
+        {
+            'url': 'https://areena.yle.fi/1-50456487',
+            'info_dict': {
+                'id': '1-50456487',
+                'title': 'Apina Apunen, asentaja-apina',
+            },
+            'playlist_mincount': 9,
+        },
+        {
+            'url': 'https://areena.yle.fi/1-66393054',
+            'info_dict': {
+                'id': '1-66393054',
+                'title': 'Tuuri',
+            },
+            'playlist_mincount': 11,
+        },
+        {
+            'note': 'Test for series without seasons',
+            'url': 'https://areena.yle.fi/1-73702485',
+            'info_dict': {
+                'id': '1-73702485',
+                'title': 'Menny pahaks',
+            },
+            'playlist_mincount': 45,
+        },
+        {
+            'note': 'Test for series without seasons',
+            'url': 'https://areena.yle.fi/1-71677011',
+            'info_dict': {
+                'id': '1-71677011',
+                'title': 'Lätkän legendat',
+            },
+            'playlist_mincount': 11,
+        },
     ]
 
-    def _real_extract(self, url):
-        video_id, is_podcast = self._match_valid_url(url).group('id', 'podcast')
-        json_ld = self._search_json_ld(self._download_webpage(url, video_id), video_id, default={})
+    def _extract_episode(self, video_id, url, webpage):
+        is_podcast = self._match_valid_url(url).group('podcast')
+        json_ld = self._search_json_ld(webpage, video_id, default={})
         video_data = self._download_json(
             f'https://player.api.yle.fi/v1/preview/{video_id}.json?app_id=player_static_prod&app_key=8930d72170e48303cf5f3867780d549b',
             video_id, headers={
@@ -180,3 +214,46 @@ class YleAreenaIE(InfoExtractor):
             }),
             **info_dict,
         }
+
+    def _extract_series(self, url, webpage, video_id):
+        view = traverse_obj(self._search_nextjs_data(
+            webpage, video_id, default={}), ('props', 'pageProps', 'view'), default={})
+        seasons = list(dict.fromkeys(traverse_obj(
+            view, ('tabs', ..., 'content', ..., 'filters', ..., 'options', ..., 'parameters', 'path.season', {str}))))
+
+        token = self._search_regex(r'token=([^&"]+)', traverse_obj(
+            view, ('tabs', ..., 'content', ..., 'source', 'uri', {str}), get_all=False) or '', 'api token')
+        app_key = self._search_regex(r'app_key=([^&"\']+)', webpage, 'app key', default='wlTs5D9OjIdeS9krPzRQR4I1PYVzoazN')
+
+        if not token or not app_key:
+            raise ExtractorError(f'Unable to extract {"API token" if not token else "app key"}', expected=True)
+
+        query = {
+            'token': token,
+            'language': 'fi',
+            'v': '10',
+            'client': 'yle-areena-web',
+            'limit': '100',   # No known series exceeds 100 episodes per season
+            'app_id': 'areena-web-items',
+            'app_key': app_key,
+        }
+
+        entries = []
+        for season_id in seasons or [None]:
+            data = self._download_json(
+                'https://areena.api.yle.fi/v1/ui/content/list', video_id,
+                query={**query, **({'path.season': season_id} if season_id else {})})
+            for uri in traverse_obj(data, ('data', ..., 'pointer', 'uri', {str})):
+                ep_id = uri.rsplit('/', 1)[-1]
+                entries.append(self.url_result(f'https://areena.yle.fi/{ep_id}', ie=YleAreenaIE, video_id=ep_id))
+
+        return self.playlist_result(entries, playlist_id=video_id, playlist_title=traverse_obj(view, ('title', {str})))
+
+    def _real_extract(self, url):
+        video_id = self._match_id(url)
+        webpage = self._download_webpage(url, video_id)
+
+        if self._search_regex(r'"areena_view_type"\s*:\s*"(series-page)"', webpage, 'series page marker', default=None):
+            return self._extract_series(url, webpage, video_id)
+
+        return self._extract_episode(video_id, url, webpage)
